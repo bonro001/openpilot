@@ -17,6 +17,7 @@ from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallabl
 from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
+from opendbc.car.honda.carcontroller import CarController as HondaCarController
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
@@ -108,6 +109,9 @@ class Car:
       assert RI is not None
       self.CI, self.CP = CI, CI.CP
       self.RI = RI
+
+    if not REPLAY and isinstance(self.CI.CC, HondaCarController) and self.CI.CC.crv_longitudinal is not None:
+      self.CI.CC.crv_longitudinal.configure_learning(self.params)
 
     self.CP.alternativeExperience = 0
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
