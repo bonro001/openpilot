@@ -165,7 +165,7 @@ class HudRenderer(Widget):
       self._chestnut_fade_time = rl.get_time() if engaged else 0
     self._engaged = engaged
     self.set_speed = set_speed
-    self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
+    self.is_cruise_set = not sm["selfdriveState"].steeringOnly and 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
 
     v_ego_cluster = car_state.vEgoCluster
