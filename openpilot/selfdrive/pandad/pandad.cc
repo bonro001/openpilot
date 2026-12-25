@@ -348,6 +348,7 @@ void pandad_run(Panda *panda) {
   SubMaster sm({"selfdriveState", "deviceState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
+  bool engaged = false;
   bool is_onroad = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
@@ -365,11 +366,11 @@ void pandad_run(Panda *panda) {
       const auto selfdrive_state = sm["selfdriveState"].getSelfdriveState();
       const bool state_valid = sm.allAliveAndValid({"selfdriveState"});
       const bool steering_only = state_valid && selfdrive_state.getSteeringOnly();
-      const bool engaged = state_valid && selfdrive_state.getEnabled() && !steering_only;
+      engaged = state_valid && selfdrive_state.getEnabled();
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      process_panda_state(panda, &pm, engaged, steering_only, is_onroad, spoofing_started);
+      process_panda_state(panda, &pm, engaged && !steering_only, steering_only, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);
     }
 
