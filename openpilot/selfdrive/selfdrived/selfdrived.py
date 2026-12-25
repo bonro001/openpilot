@@ -6,6 +6,7 @@ import threading
 import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
+from opendbc.car.honda.values import CAR as HONDA, HondaSafetyFlags
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
@@ -18,7 +19,7 @@ from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import Events, ET
+from openpilot.selfdrive.selfdrived.events import EVENTS, Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -61,6 +62,10 @@ class SelfdriveD:
       self.CP = CP
 
     self.car_events = CarEvents(self.CP)
+    self.crv_steering_only_available = (self.CP.carFingerprint == HONDA.HONDA_CRV and
+                                        any(c.safetyParam & HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY for c in self.CP.safetyConfigs))
+    self.steering_only = False
+    self.steering_only_requested_frame = None
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -521,6 +526,47 @@ class SelfdriveD:
 
     return CS
 
+  def update_crv_steering_only(self, CS):
+    if not self.crv_steering_only_available:
+      return
+
+    # These events refer to cruise speed or cruise disengagement. Steering-only still
+    # requires the EPS speed floor, all normal steering checks and driver monitoring.
+    cruise_only_events = (EventName.belowEngageSpeed, EventName.speedTooLow, EventName.cruiseDisabled)
+    blocking_types = (ET.NO_ENTRY, ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE, ET.OVERRIDE_LATERAL)
+    blocked = (self.enabled or self.CP.passive or not self.initialized or
+               not self.sm.all_checks(['carState', 'pandaStates', 'driverMonitoringState']) or
+               not CS.canValid or CS.brakePressed or CS.regenBraking or CS.stockAeb or CS.steeringDisengage or
+               CS.steerFaultTemporary or CS.steerFaultPermanent or CS.standstill or
+               CS.vEgo <= max(self.CP.minSteerSpeed, 0.3) or not CS.cruiseState.available or
+               CS.cruiseState.enabled or CS.gearShifter != car.CarState.GearShifter.drive or
+               self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
+               any(any(t in EVENTS[e] for t in blocking_types) for e in self.events.names if e not in cruise_only_events))
+    button_pressed = any(b.type == ButtonType.lkas and b.pressed for b in CS.buttonEvents)
+    panda_allowed = any(p.controlsAllowedLateral and not p.heartbeatLost and
+                        p.safetyModel == SafetyModel.hondaNidec and p.safetyParam & HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY
+                        for p in self.sm['pandaStates'])
+
+    if blocked or (self.steering_only and (button_pressed or not panda_allowed)):
+      if self.steering_only and not self.enabled:
+        self.state_machine.current_alert_types.extend((ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE))
+        self.events.add(EventName.buttonCancel)
+      self.steering_only = False
+      self.steering_only_requested_frame = None
+    elif button_pressed:
+      self.steering_only_requested_frame = self.sm.frame
+    if self.steering_only_requested_frame is not None:
+      if self.sm.frame - self.steering_only_requested_frame >= int(0.5 / DT_CTRL):
+        self.steering_only_requested_frame = None
+      elif panda_allowed:
+        self.steering_only = True
+        self.steering_only_requested_frame = None
+        self.state_machine.current_alert_types.append(ET.ENABLE)
+        self.events.add(EventName.buttonEnable)
+
+    if self.steering_only:
+      self.state_machine.current_alert_types.append(ET.WARNING)
+
   def update_alerts(self, CS):
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
@@ -539,9 +585,10 @@ class SelfdriveD:
     ss_msg = messaging.new_message('selfdriveState')
     ss_msg.valid = True
     ss = ss_msg.selfdriveState
-    ss.enabled = self.enabled
-    ss.active = self.active
-    ss.state = self.state_machine.state
+    ss.enabled = self.enabled or self.steering_only
+    ss.active = self.active or self.steering_only
+    ss.steeringOnly = self.steering_only
+    ss.state = State.enabled if self.steering_only else self.state_machine.state
     ss.engageable = not self.events.contains(ET.NO_ENTRY)
     ss.personality = self.personality
 
@@ -568,6 +615,7 @@ class SelfdriveD:
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
+    self.update_crv_steering_only(CS)
     self.update_alerts(CS)
 
     self.publish_selfdriveState(CS)
