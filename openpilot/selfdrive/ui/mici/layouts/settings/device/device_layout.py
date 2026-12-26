@@ -1,4 +1,5 @@
 import os
+import subprocess
 import raylib_nb as rl
 from collections.abc import Callable
 from typing import Union
@@ -19,6 +20,25 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.widgets.html_render import HtmlRenderer
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
+
+SUNNYPILOT_ROLLBACK_SCRIPT = os.path.join(os.path.dirname(BASEDIR), "rollback", "boot-sunnypilot.sh")
+
+
+def _can_rollback_to_sunnypilot() -> bool:
+  return (ui_state.is_offroad() and not ui_state.engaged and
+          ui_state.params.get_bool("IsOffroad") and not ui_state.params.get_bool("IsEngaged") and
+          os.access(SUNNYPILOT_ROLLBACK_SCRIPT, os.X_OK))
+
+
+def _rollback_to_sunnypilot() -> None:
+  if not _can_rollback_to_sunnypilot():
+    gui_app.push_widget(BigDialog("", "Park and turn the vehicle off to switch to sunnypilot."))
+    return
+
+  try:
+    subprocess.run([SUNNYPILOT_ROLLBACK_SCRIPT], stdin=subprocess.DEVNULL, check=True)
+  except (OSError, subprocess.SubprocessError):
+    gui_app.push_widget(BigDialog("", "Could not switch to sunnypilot."))
 
 
 class ReviewTermsPage(TermsPage, NavScroller):
@@ -174,6 +194,13 @@ class DeviceLayoutMici(NavScroller):
     reboot_btn = EngagedConfirmationCircleButton("reboot", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70),
                                                  reboot_callback, exit_on_confirm=False)
 
+    rollback_btn = EngagedConfirmationButton("switch to sunnypilot", "reboot to sunnypilot",
+                                             gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70),
+                                             _rollback_to_sunnypilot,
+                                             description="Restart into the saved sunnypilot build on slot B.")
+    rollback_btn.set_visible(lambda: os.access(SUNNYPILOT_ROLLBACK_SCRIPT, os.X_OK))
+    rollback_btn.set_enabled(_can_rollback_to_sunnypilot)
+
     self._power_off_btn = EngagedConfirmationCircleButton("power off", gui_app.texture("icons_mici/settings/device/power.png", 64, 66),
                                                           power_off_callback, exit_on_confirm=False, red=True)
     self._power_off_btn.set_visible(lambda: not ui_state.ignition)
@@ -217,6 +244,7 @@ class DeviceLayoutMici(NavScroller):
       terms_btn,
       regulatory_btn,
       reset_calibration_btn,
+      rollback_btn,
       reboot_btn,
       self._power_off_btn,
     ])
