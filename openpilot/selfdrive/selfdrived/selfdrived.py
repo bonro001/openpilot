@@ -86,6 +86,7 @@ class SelfdriveD:
 
     # TODO: de-couple selfdrived with card/conflate on carState without introducing controls mismatches
     self.car_state_sock = messaging.sub_sock('carState', timeout=20)
+    self.car_state_received = False
 
     ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan']
     if SIMULATION:
@@ -481,6 +482,7 @@ class SelfdriveD:
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
+    self.car_state_received = _car_state is not None and _car_state.valid
     CS = _car_state.carState if _car_state else self.CS_prev
 
     self.sm.update(0)
@@ -534,8 +536,8 @@ class SelfdriveD:
     # requires the EPS speed floor, all normal steering checks and driver monitoring.
     cruise_only_events = (EventName.belowEngageSpeed, EventName.speedTooLow, EventName.cruiseDisabled)
     blocking_types = (ET.NO_ENTRY, ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE, ET.OVERRIDE_LATERAL)
-    blocked = (self.enabled or self.CP.passive or not self.initialized or
-               not self.sm.all_checks(['carState', 'pandaStates', 'driverMonitoringState']) or
+    blocked = (self.enabled or self.CP.passive or not self.initialized or not self.car_state_received or
+               not self.sm.all_checks(['pandaStates', 'driverMonitoringState']) or
                not CS.canValid or CS.brakePressed or CS.regenBraking or CS.stockAeb or CS.steeringDisengage or
                CS.steerFaultTemporary or CS.steerFaultPermanent or CS.standstill or
                CS.vEgo <= max(self.CP.minSteerSpeed, 0.3) or not CS.cruiseState.available or

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from opendbc.car.honda.values import HondaSafetyFlags
 from opendbc.car.structs import car
 from openpilot.cereal import log
+from openpilot.cereal.messaging import SubMaster
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.selfdrive.selfdrived.selfdrived import EventName, SelfdriveD
 
@@ -16,14 +17,23 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.sd.steering_only_requested_frame = None
     self.sd.enabled = False
     self.sd.initialized = True
+    self.sd.car_state_received = True
     self.sd.CP = car.CarParams.new_message(minSteerSpeed=5.4)
     self.sd.events = Events()
     self.sd.state_machine = SimpleNamespace(current_alert_types=[])
     self.panda = log.PandaState.new_message(safetyModel="hondaNidec", safetyParam=int(HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY))
     self.driver_monitor = log.DriverMonitoringState.new_message()
 
-    self.sd.sm = type("SubMaster", (dict,), {"frame": 42, "all_checks": lambda self, _: True})(
-      pandaStates=[self.panda], driverMonitoringState=self.driver_monitor)
+    self.sd.sm = SubMaster.__new__(SubMaster)
+    self.sd.sm.frame = 42
+    self.sd.sm.data = {"pandaStates": [self.panda], "driverMonitoringState": self.driver_monitor}
+    self.sd.sm.services = list(self.sd.sm.data)
+    self.sd.sm.ignore_alive = []
+    self.sd.sm.ignore_average_freq = []
+    self.sd.sm.ignore_valid = []
+    self.sd.sm.alive = dict.fromkeys(self.sd.sm.services, True)
+    self.sd.sm.freq_ok = self.sd.sm.alive.copy()
+    self.sd.sm.valid = self.sd.sm.alive.copy()
 
     self.cs = car.CarState.new_message(canValid=True, vEgo=18, gearShifter="drive")
     self.cs.cruiseState.available = True
@@ -74,4 +84,10 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.cs.canValid = False
     self.panda.controlsAllowedLateral = True
     self.press_lkas()
+    self.assertFalse(self.sd.steering_only)
+
+  def test_missing_car_state_disengages(self):
+    self.enable_steering_only()
+    self.sd.car_state_received = False
+    self.sd.update_crv_steering_only(self.cs)
     self.assertFalse(self.sd.steering_only)
