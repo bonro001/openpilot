@@ -597,7 +597,12 @@ class SelfdriveD:
     ss.alertSize = self.AM.current_alert.alert_size
     ss.alertStatus = self.AM.current_alert.alert_status
     ss.alertType = self.AM.current_alert.alert_type
-    ss.alertSound = self.AM.current_alert.audible_alert
+    # The turn-limit alert can stay on screen after the driver starts helping.
+    driver_intervening = CS.canValid and (CS.steeringPressed or CS.brakePressed)
+    if ss.alertType == f"steerSaturated/{ET.WARNING}" and driver_intervening:
+      ss.alertSound = log.SelfdriveState.AudibleAlert.none
+    else:
+      ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
 
     self.pm.send('selfdriveState', ss_msg)
