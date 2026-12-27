@@ -14,6 +14,7 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.sd = SelfdriveD.__new__(SelfdriveD)
     self.sd.crv_steering_only_available = True
     self.sd.steering_only = False
+    self.sd.steering_only_active = False
     self.sd.steering_only_requested_frame = None
     self.sd.enabled = False
     self.sd.initialized = True
@@ -49,8 +50,29 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.panda.controlsAllowedLateral = True
     self.sd.update_crv_steering_only(self.cs)
     self.assertTrue(self.sd.steering_only)
+    self.assertFalse(self.sd.steering_only_active)
+    self.panda.controlsAllowedRESERVED2 = True
+    self.sd.update_crv_steering_only(self.cs)
+    self.assertTrue(self.sd.steering_only_active)
     self.assertFalse(self.sd.enabled)
     self.sd.events.clear()
+
+  def test_missing_panda_acknowledgement_never_activates(self):
+    self.panda.controlsAllowedLateral = True
+    self.press_lkas()
+    self.assertTrue(self.sd.steering_only)
+    self.assertFalse(self.sd.steering_only_active)
+    self.sd.sm.frame += 50
+    self.sd.update_crv_steering_only(self.cs)
+    self.assertFalse(self.sd.steering_only)
+    self.assertFalse(self.sd.steering_only_active)
+
+  def test_lost_panda_acknowledgement_disengages(self):
+    self.enable_steering_only()
+    self.panda.controlsAllowedRESERVED2 = False
+    self.sd.update_crv_steering_only(self.cs)
+    self.assertFalse(self.sd.steering_only)
+    self.assertFalse(self.sd.steering_only_active)
 
   def test_lkas_toggle(self):
     self.enable_steering_only()

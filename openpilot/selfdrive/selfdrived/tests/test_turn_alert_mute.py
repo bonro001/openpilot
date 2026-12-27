@@ -18,6 +18,7 @@ class TestTurnAlertMute(unittest.TestCase):
     sd.enabled = False
     sd.active = False
     sd.steering_only = True
+    sd.steering_only_active = True
     sd.state_machine = SimpleNamespace(state=log.SelfdriveState.OpenpilotState.disabled)
     sd.events = events
     sd.events_prev = events.names.copy()

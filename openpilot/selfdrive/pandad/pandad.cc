@@ -103,6 +103,8 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setIgnitionCan((health.flags_pkt & HEALTH_FLAG_IGNITION_CAN) != 0U);
   ps.setControlsAllowed((health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED) != 0U);
   ps.setControlsAllowedLateral((health.flags_pkt & HEALTH_FLAG_STEERING_ONLY_ALLOWED) != 0U);
+  // The reserved fork field carries Panda's acknowledgement of the steering-only heartbeat.
+  ps.setControlsAllowedRESERVED2((health.flags_pkt & HEALTH_FLAG_STEERING_ONLY_READY) != 0U);
   ps.setTxBufferOverflow(health.tx_buffer_overflow_pkt);
   ps.setRxBufferOverflow(health.rx_buffer_overflow_pkt);
   ps.setPandaType(hw_type);

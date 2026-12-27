@@ -65,6 +65,7 @@ class SelfdriveD:
     self.crv_steering_only_available = (self.CP.carFingerprint == HONDA.HONDA_CRV and
                                         any(c.safetyParam & HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY for c in self.CP.safetyConfigs))
     self.steering_only = False
+    self.steering_only_active = False
     self.steering_only_requested_frame = None
 
     self.pose_calibrator = PoseCalibrator()
@@ -545,29 +546,38 @@ class SelfdriveD:
                self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
                any(any(t in EVENTS[e] for t in blocking_types) for e in self.events.names if e not in cruise_only_events))
     button_pressed = any(b.type == ButtonType.lkas and b.pressed for b in CS.buttonEvents)
-    panda_allowed = any(p.controlsAllowedLateral and not p.heartbeatLost and
-                        p.safetyModel == SafetyModel.hondaNidec and p.safetyParam & HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY
-                        for p in self.sm['pandaStates'])
+    pandas = [p for p in self.sm['pandaStates']
+              if p.controlsAllowedLateral and not p.heartbeatLost and
+              p.safetyModel == SafetyModel.hondaNidec and p.safetyParam & HondaSafetyFlags.NIDEC_CRV_STEERING_ONLY]
+    panda_ready = any(p.controlsAllowedRESERVED2 for p in pandas)
+    was_active = self.steering_only_active
 
-    if blocked or (self.steering_only and (button_pressed or not panda_allowed)):
-      if self.steering_only and not self.enabled:
-        self.state_machine.current_alert_types.extend((ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE))
-        self.events.add(EventName.buttonCancel)
+    if blocked or (self.steering_only and (button_pressed or not pandas or (was_active and not panda_ready))):
       self.steering_only = False
+      self.steering_only_active = False
       self.steering_only_requested_frame = None
     elif button_pressed:
       self.steering_only_requested_frame = self.sm.frame
+
     if self.steering_only_requested_frame is not None:
       if self.sm.frame - self.steering_only_requested_frame >= int(0.5 / DT_CTRL):
+        self.steering_only = False
         self.steering_only_requested_frame = None
-      elif panda_allowed:
+      elif pandas:
+        # Start the steering-only heartbeat, but keep sending neutral steering until
+        # Panda confirms it can forward actuating frames without disrupting the EPS counter.
         self.steering_only = True
-        self.steering_only_requested_frame = None
-        self.state_machine.current_alert_types.append(ET.ENABLE)
-        self.events.add(EventName.buttonEnable)
+        if panda_ready:
+          self.steering_only_active = True
+          self.steering_only_requested_frame = None
+          self.state_machine.current_alert_types.append(ET.ENABLE)
+          self.events.add(EventName.buttonEnable)
 
-    if self.steering_only:
+    if self.steering_only_active:
       self.state_machine.current_alert_types.append(ET.WARNING)
+    elif was_active and not self.enabled:
+      self.state_machine.current_alert_types.extend((ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE))
+      self.events.add(EventName.buttonCancel)
 
   def update_alerts(self, CS):
     clear_event_types = set()
@@ -587,10 +597,10 @@ class SelfdriveD:
     ss_msg = messaging.new_message('selfdriveState')
     ss_msg.valid = True
     ss = ss_msg.selfdriveState
-    ss.enabled = self.enabled or self.steering_only
-    ss.active = self.active or self.steering_only
+    ss.enabled = self.enabled or self.steering_only_active
+    ss.active = self.active or self.steering_only_active
     ss.steeringOnly = self.steering_only
-    ss.state = State.enabled if self.steering_only else self.state_machine.state
+    ss.state = State.enabled if self.steering_only_active else self.state_machine.state
     ss.engageable = not self.events.contains(ET.NO_ENTRY)
     ss.personality = self.personality
 
