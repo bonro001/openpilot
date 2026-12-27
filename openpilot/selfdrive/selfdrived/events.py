@@ -23,6 +23,7 @@ EventName = log.OnroadEvent.EventName
 
 # Alert priorities
 class Priority(IntEnum):
+  ADVISORY = -1
   LOWEST = 0
   LOWER = 1
   LOW = 2

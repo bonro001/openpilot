@@ -2,6 +2,7 @@
 import os
 import time
 import threading
+from math import isfinite
 
 import openpilot.cereal.messaging as messaging
 
@@ -20,7 +21,9 @@ from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import EVENT_NAME, EVENTS, Events, ET
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.selfdrived.events import EVENT_NAME, EVENTS, Alert, AlertSize, AlertStatus, AudibleAlert, Events, ET, VisualAlert
+from openpilot.selfdrive.selfdrived.events import Priority as AlertPriority
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -48,6 +51,33 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 CRV_CRUISE_ONLY_EVENTS = (EventName.belowEngageSpeed, EventName.speedTooLow, EventName.cruiseDisabled)
 CRV_TURN_ALERT_STEERING_TORQUE = 500
+CURVE_LOOKAHEAD = tuple(i for i, t in enumerate(ModelConstants.T_IDXS) if 1.0 <= t <= 3.5)
+CURVE_ADVISORY_CONFIRM_FRAMES = 8  # 0.4 seconds at the 20 Hz model rate
+
+
+def curve_advisory_needed(model, speed):
+  if not isfinite(speed) or speed < 10.0:
+    return False
+
+  yaw_rates = model.orientationRate.z
+  speeds = model.velocity.x
+  if min(len(yaw_rates), len(speeds)) <= CURVE_LOOKAHEAD[-1]:
+    return False
+  if any(not isfinite(yaw_rates[i]) or not isfinite(speeds[i]) or speeds[i] < 5.0 for i in CURVE_LOOKAHEAD):
+    return False
+
+  curve_start = None
+  for i in CURVE_LOOKAHEAD:
+    yaw_rate, predicted_speed = yaw_rates[i], speeds[i]
+    # Estimate lateral acceleration if the car maintains its current speed.
+    if abs(yaw_rate) * speed ** 2 / predicted_speed >= 2.5:
+      if curve_start is None:
+        curve_start = ModelConstants.T_IDXS[i]
+      elif ModelConstants.T_IDXS[i] - curve_start >= 0.5:
+        return True
+    else:
+      curve_start = None
+  return False
 
 
 class SelfdriveD:
@@ -70,6 +100,10 @@ class SelfdriveD:
     self.steering_only = False
     self.steering_only_active = False
     self.steering_only_requested_frame = None
+    self.curve_advisory_frames = 0
+    self.curve_advisory = Alert("Slow for curve", "", AlertStatus.normal, AlertSize.small, AlertPriority.ADVISORY,
+                                VisualAlert.none, AudibleAlert.none, 0.)
+    self.curve_advisory.alert_type = "curveSpeedAdvisory"
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -582,6 +616,18 @@ class SelfdriveD:
       self.state_machine.current_alert_types.extend((ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE))
       self.events.add(EventName.buttonCancel)
 
+  def update_curve_advisory(self, CS):
+    if (not self.initialized or self.CP.passive or not crv_uses_factory_cruise(self.CP) or
+        not self.car_state_received or not CS.canValid or not CS.cruiseState.enabled or CS.brakePressed or
+        not self.sm.all_checks(["modelV2"])):
+      self.curve_advisory_frames = 0
+    elif self.sm.updated["modelV2"]:
+      if curve_advisory_needed(self.sm["modelV2"], CS.vEgo):
+        self.curve_advisory_frames = min(self.curve_advisory_frames + 1, CURVE_ADVISORY_CONFIRM_FRAMES)
+      else:
+        self.curve_advisory_frames = 0
+    return self.curve_advisory_frames >= CURVE_ADVISORY_CONFIRM_FRAMES
+
   def update_alerts(self, CS, steering_only=False):
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
@@ -595,6 +641,8 @@ class SelfdriveD:
     if steering_only and not self.enabled:
       cruise_only_names = {EVENT_NAME[event] for event in CRV_CRUISE_ONLY_EVENTS}
       alerts = [alert for alert in alerts if alert.alert_type.split("/", 1)[0] not in cruise_only_names]
+    if self.update_curve_advisory(CS):
+      alerts.append(self.curve_advisory)
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
