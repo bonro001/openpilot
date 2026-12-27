@@ -2,6 +2,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.honda.crv_longitudinal import crv_uses_factory_cruise
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.toyota.values import ToyotaFlags
 
@@ -37,7 +38,7 @@ class CarEvents:
       if self.low_speed_alert:
         events.add(EventName.belowSteerSpeed)
 
-    elif self.CP.brand == 'honda':
+    elif self.CP.brand == 'honda' and not crv_uses_factory_cruise(self.CP):
       if self.CP.pcmCruise and CS.vEgo < self.CP.minEnableSpeed:
         events.add(EventName.belowEngageSpeed)
 
@@ -149,7 +150,7 @@ class CarEvents:
       events.add(EventName.invalidLkasSetting)
     if CS.lowSpeedAlert:
       events.add(EventName.belowSteerSpeed)
-    if CS.buttonEnable:
+    if CS.buttonEnable and not crv_uses_factory_cruise(self.CP):
       events.add(EventName.buttonEnable)
 
     # Handle cancel button presses

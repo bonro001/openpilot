@@ -6,6 +6,7 @@ import threading
 import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
+from opendbc.car.honda.crv_longitudinal import crv_uses_factory_cruise
 from opendbc.car.honda.values import CAR as HONDA, HondaSafetyFlags
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
@@ -271,7 +272,7 @@ class SelfdriveD:
       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
       if not self.startup_cruise_checked:
         self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+        if CS.cruiseState.enabled and not crv_uses_factory_cruise(self.CP) and not self.events.contains(ET.ENABLE) and not REPLAY:
           self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
@@ -435,7 +436,7 @@ class SelfdriveD:
 
     if not REPLAY:
       # Check for mismatch between openpilot and car's PCM
-      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
+      cruise_mismatch = not crv_uses_factory_cruise(self.CP) and CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
       self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
       if self.cruise_mismatch_counter > int(6. / DT_CTRL):
         self.events.add(EventName.cruiseMismatch)
@@ -543,7 +544,8 @@ class SelfdriveD:
                not CS.canValid or CS.brakePressed or CS.regenBraking or CS.stockAeb or CS.steeringDisengage or
                CS.steerFaultTemporary or CS.steerFaultPermanent or CS.standstill or
                CS.vEgo <= max(self.CP.minSteerSpeed, 0.3) or not CS.cruiseState.available or
-               CS.cruiseState.enabled or CS.gearShifter != car.CarState.GearShifter.drive or
+               (CS.cruiseState.enabled and not crv_uses_factory_cruise(self.CP)) or
+               CS.gearShifter != car.CarState.GearShifter.drive or
                self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
                any(any(t in EVENTS[e] for t in blocking_types) for e in self.events.names if e not in CRV_CRUISE_ONLY_EVENTS))
     button_pressed = any(b.type == ButtonType.lkas and b.pressed for b in CS.buttonEvents)

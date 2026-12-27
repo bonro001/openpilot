@@ -75,6 +75,14 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.assertFalse(self.sd.steering_only)
     self.assertFalse(self.sd.steering_only_active)
 
+  def test_factory_cruise_does_not_gate_steering_only(self):
+    self.sd.CP.carFingerprint = "HONDA_CRV"
+    self.cs.cruiseState.enabled = True
+    self.enable_steering_only()
+    self.cs.cruiseState.enabled = False
+    self.sd.update_crv_steering_only(self.cs)
+    self.assertTrue(self.sd.steering_only_active)
+
   def test_lkas_toggle(self):
     self.enable_steering_only()
     self.press_lkas()
