@@ -19,7 +19,7 @@ from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import EVENTS, Events, ET
+from openpilot.selfdrive.selfdrived.events import EVENT_NAME, EVENTS, Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -45,6 +45,8 @@ AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
+CRV_CRUISE_ONLY_EVENTS = (EventName.belowEngageSpeed, EventName.speedTooLow, EventName.cruiseDisabled)
+CRV_TURN_ALERT_STEERING_TORQUE = 500
 
 
 class SelfdriveD:
@@ -535,7 +537,6 @@ class SelfdriveD:
 
     # These events refer to cruise speed or cruise disengagement. Steering-only still
     # requires the EPS speed floor, all normal steering checks and driver monitoring.
-    cruise_only_events = (EventName.belowEngageSpeed, EventName.speedTooLow, EventName.cruiseDisabled)
     blocking_types = (ET.NO_ENTRY, ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE, ET.OVERRIDE_LATERAL)
     blocked = (self.enabled or self.CP.passive or not self.initialized or not self.car_state_received or
                not self.sm.all_checks(['pandaStates', 'driverMonitoringState']) or
@@ -544,7 +545,7 @@ class SelfdriveD:
                CS.vEgo <= max(self.CP.minSteerSpeed, 0.3) or not CS.cruiseState.available or
                CS.cruiseState.enabled or CS.gearShifter != car.CarState.GearShifter.drive or
                self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
-               any(any(t in EVENTS[e] for t in blocking_types) for e in self.events.names if e not in cruise_only_events))
+               any(any(t in EVENTS[e] for t in blocking_types) for e in self.events.names if e not in CRV_CRUISE_ONLY_EVENTS))
     button_pressed = any(b.type == ButtonType.lkas and b.pressed for b in CS.buttonEvents)
     pandas = [p for p in self.sm['pandaStates']
               if p.controlsAllowedLateral and not p.heartbeatLost and
@@ -579,7 +580,7 @@ class SelfdriveD:
       self.state_machine.current_alert_types.extend((ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE, ET.USER_DISABLE))
       self.events.add(EventName.buttonCancel)
 
-  def update_alerts(self, CS):
+  def update_alerts(self, CS, steering_only=False):
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
       clear_event_types.add(ET.WARNING)
@@ -589,6 +590,9 @@ class SelfdriveD:
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 self.state_machine.soft_disable_timer, pers])
+    if steering_only and not self.enabled:
+      cruise_only_names = {EVENT_NAME[event] for event in CRV_CRUISE_ONLY_EVENTS}
+      alerts = [alert for alert in alerts if alert.alert_type.split("/", 1)[0] not in cruise_only_names]
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
@@ -610,7 +614,9 @@ class SelfdriveD:
     ss.alertStatus = self.AM.current_alert.alert_status
     ss.alertType = self.AM.current_alert.alert_type
     # The turn-limit alert can stay on screen after the driver starts helping.
-    driver_intervening = CS.canValid and (CS.steeringPressed or CS.brakePressed)
+    crv_steering_help = (self.crv_steering_only_available and self.steering_only_active and
+                         abs(CS.steeringTorque) >= CRV_TURN_ALERT_STEERING_TORQUE)
+    driver_intervening = CS.canValid and (CS.steeringPressed or CS.brakePressed or crv_steering_help)
     if ss.alertType == f"steerSaturated/{ET.WARNING}" and driver_intervening:
       ss.alertSound = log.SelfdriveState.AudibleAlert.none
     else:
@@ -632,8 +638,9 @@ class SelfdriveD:
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
+    was_steering_only = self.steering_only_active
     self.update_crv_steering_only(CS)
-    self.update_alerts(CS)
+    self.update_alerts(CS, steering_only=was_steering_only or self.steering_only_active)
 
     self.publish_selfdriveState(CS)
 

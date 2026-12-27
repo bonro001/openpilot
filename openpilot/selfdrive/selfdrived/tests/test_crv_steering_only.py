@@ -5,7 +5,8 @@ from opendbc.car.honda.values import HondaSafetyFlags
 from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.cereal.messaging import SubMaster
-from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.selfdrived import EventName, SelfdriveD
 
 
@@ -113,3 +114,29 @@ class TestCrvSteeringOnly(unittest.TestCase):
     self.sd.car_state_received = False
     self.sd.update_crv_steering_only(self.cs)
     self.assertFalse(self.sd.steering_only)
+
+  def test_cruise_alerts_do_not_replace_steering_only_disengagement(self):
+    self.sd.events.add(EventName.cruiseDisabled)
+    self.sd.events.add(EventName.speedTooLow)
+    self.sd.events.add(EventName.buttonCancel)
+    self.sd.state_machine.current_alert_types = [ET.IMMEDIATE_DISABLE, ET.USER_DISABLE]
+    self.sd.state_machine.soft_disable_timer = 0
+    self.sd.personality = log.LongitudinalPersonality.standard
+    self.sd.is_metric = False
+    self.sd.AM = AlertManager()
+    self.sd.update_alerts(self.cs, steering_only=True)
+    self.assertEqual(self.sd.AM.current_alert.alert_type, "buttonCancel/userDisable")
+
+    self.sd.events.add(EventName.steerUnavailable)
+    self.sd.update_alerts(self.cs, steering_only=True)
+    self.assertEqual(self.sd.AM.current_alert.alert_type, "steerUnavailable/immediateDisable")
+
+  def test_regular_cruise_disengagement_keeps_cruise_alert(self):
+    self.sd.events.add(EventName.cruiseDisabled)
+    self.sd.state_machine.current_alert_types = [ET.IMMEDIATE_DISABLE]
+    self.sd.state_machine.soft_disable_timer = 0
+    self.sd.personality = log.LongitudinalPersonality.standard
+    self.sd.is_metric = False
+    self.sd.AM = AlertManager()
+    self.sd.update_alerts(self.cs)
+    self.assertEqual(self.sd.AM.current_alert.alert_type, "cruiseDisabled/immediateDisable")
