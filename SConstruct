@@ -22,7 +22,6 @@ SetOption('num_jobs', max(1, int(os.cpu_count()/(1 if "CI" in os.environ else 2)
 
 AddOption('--ccflags', action='store', type='string', default='', help='pass arbitrary flags over the command line')
 AddOption('--verbose', action='store_true', default=False, help='show full build commands')
-AddOption('--installers', action='store_true', default=False, help='build device installers')
 release = not os.path.exists(File('#.gitmodules').abspath) # file absent on release branch, see release_files.py
 AddOption('--minimal',
           action='store_false',
@@ -58,7 +57,9 @@ assert arch in [
   "Darwin",       # macOS arm64 (x86 not supported)
 ]
 
-pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zstd']
+pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'zstd']
+if GetOption('extras'):
+  pkg_names.append('ncurses')
 pkgs = [importlib.import_module(name) for name in pkg_names]
 acados = pkgs[pkg_names.index('acados')]
 ffmpeg = pkgs[pkg_names.index('ffmpeg')]
@@ -288,7 +289,6 @@ SConscript([
   'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript',
   'openpilot/selfdrive/locationd/SConscript',
   'openpilot/selfdrive/modeld/SConscript',
-  'openpilot/selfdrive/ui/SConscript',
 ])
 
 # Build desktop-only tools
@@ -300,7 +300,8 @@ if GetOption('extras') and arch != "comma_arm64":
   ])
 
 
-env.CompilationDatabase('compile_commands.json')
+if not GetOption('question'):  # this always builds, so scons -q would never pass
+  env.CompilationDatabase('compile_commands.json')
 
 # progress output
 def get_scons_nodes(nodes):
